@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build UltraAmbient.exe
+        shell: cmd
+        run: build.bat
+
+      - name: Compute SHA-256
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash UltraAmbient.exe -Algorithm SHA256).Hash
+          "$h  UltraAmbient.exe" | Out-File -Encoding ascii UltraAmbient.exe.sha256
+          Write-Host "SHA-256: $h"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UltraAmbient
+          path: |
+            UltraAmbient.exe
+            UltraAmbient.exe.sha256
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $h = (Get-Content UltraAmbient.exe.sha256).Split(' ')[0]
+          $notes = @"
+          Built automatically by GitHub Actions from commit ${{ github.sha }} ([build log](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})).
+
+          **SHA-256:** ``$h``
+
+          Download ``UltraAmbient.exe`` and run it. No installer, no dependencies (Windows 10 2004+ / Windows 11).
+          "@
+          gh release create "${{ github.ref_name }}" UltraAmbient.exe UltraAmbient.exe.sha256 --title "UltraAmbient ${{ github.ref_name }}" --notes "$notes"
