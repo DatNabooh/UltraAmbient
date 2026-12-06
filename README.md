@@ -4,7 +4,14 @@
 
 Fills the black side bars of **ultrawide monitors** (21:9, 32:9: 2560×1080, 3440×1440, 3840×1600, 5120×1440, 5120×2160…) with a real-time **ambient glow** computed from the game running in the middle, like the *Ambient light for YouTube* browser extension, but for any game or app.
 
-<!-- screenshot: docs/screenshot.jpg -->
+![UltraAmbient in game on a 32:9 monitor](docs/ingame.jpg)
+
+| | |
+|---|---|
+| **Without** | ![Without UltraAmbient](docs/before.jpg) |
+| **With** | ![With UltraAmbient](docs/after.jpg) |
+
+<sub>Photos of a 32:9 5120×1440 monitor running a 16:9 game. The light on the wall comes from the monitor's own LEDs and is visible in all three photos.</sub>
 
 - A single ~240 KB `.exe`. No installer, no dependencies (Windows 10 2004+ / Windows 11).
 - All image processing runs on the GPU. CPU use is ~0 % on a still image and under 1 % of total CPU while a game runs, with ~45 MB of RAM. The GPU device is released after 15 s of inactivity.

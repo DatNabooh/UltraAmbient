@@ -4,7 +4,14 @@
 
 Remplit les bandes noires latérales des **écrans ultrawide** (21:9, 32:9 : 2560×1080, 3440×1440, 3840×1600, 5120×1440, 5120×2160…) avec un **éclairage d'ambiance** calculé en temps réel à partir du jeu affiché au centre, comme l'extension *Ambient light for YouTube*, mais pour n'importe quel jeu ou application.
 
-<!-- capture : docs/screenshot.jpg -->
+![UltraAmbient en jeu sur un écran 32:9](docs/ingame.jpg)
+
+| | |
+|---|---|
+| **Sans** | ![Sans UltraAmbient](docs/before.jpg) |
+| **Avec** | ![Avec UltraAmbient](docs/after.jpg) |
+
+<sub>Photos d'un écran 32:9 en 5120×1440 avec un jeu en 16:9. La lumière sur le mur vient des LED de l'écran lui-même et apparaît sur les trois photos.</sub>
 
 - Un seul `.exe` de ~240 Ko. Pas d'installation, aucune dépendance (Windows 10 2004+ / Windows 11).
 - Tout le traitement d'image est fait par le GPU. Le CPU est à ~0 % sur une image fixe et sous 1 % du CPU total pendant un jeu, pour ~45 Mo de RAM. Le GPU est libéré après 15 s d'inactivité.
