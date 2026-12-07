@@ -193,6 +193,7 @@ static const char kShaderSrc[] = R"HLSL(
 cbuffer CB : register(b0) { float4 p0; float4 p1; float4 p2; float4 p3; };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
+Texture2D t2 : register(t2);   // what the app itself draws under the bar (player controls...)
 SamplerState sLin : register(s0);
 
 struct VSO { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -259,7 +260,7 @@ float Hash(float2 p) {
     return frac((p3.x + p3.y) * p3.z);
 }
 
-// Bars. p0 = (originX, originY, cx0, cx1)  p1 = (cy0, cy1, monW, monH)
+// Bars. p0 = (originX, originY, cx0, cx1)  p1 = (cy0, cy1, monW, uiBlackLevel)
 //       p2 = (depth, fade, intensity, saturation)  p3 = (nearW, nearH, farW, farH)
 float4 PSBar(VSO i) : SV_Target {
     float2 px = i.pos.xy + p0.xy;
@@ -280,6 +281,14 @@ float4 PSBar(VSO i) : SV_Target {
     c *= p2.z;
     float3 s = ToSrgb(c);
     s += (Hash(px) + Hash(px + 17.13) - 1.0) / 255.0;   // dithering against banding
+
+    // Overlay whatever the app draws in the bar area (video player controls, HUD...) on top
+    // of the glow. That area is black, so the app pixels are their own coverage over black:
+    // result = ui + glow * (1 - coverage). Pure black lets the glow through untouched.
+    float3 ui = t2.Load(int3(int2(i.pos.xy), 0)).rgb;
+    ui = saturate((ui - p1.w) / (1.0 - p1.w));
+    float a = max(ui.r, max(ui.g, ui.b));
+    s = ui + saturate(s) * (1.0 - a);
     return float4(s, 1);
 }
 )HLSL";
@@ -321,6 +330,11 @@ struct Bar {
     RECT rc{};
     int w = 0, h = 0;
     bool visible = false;
+    // Copy of what the app draws under this bar (needs WDA_EXCLUDEFROMCAPTURE)
+    ComPtr<ID3D11Texture2D> ui;
+    ComPtr<ID3D11ShaderResourceView> uiSrv;
+    int uiW = 0, uiH = 0;
+    bool uiValid = false;
 };
 
 struct OutputInfo {
@@ -417,7 +431,8 @@ struct App {
     RECT content{};
     bool forceCopy = false, pendingProcess = false, redraw = false, layoutDirty = true, displayChanged = false;
     std::vector<BYTE> meta;
-    double statT = 0; int stLoops = 0, stFrames = 0, stDirty = 0, stRenders = 0;
+    double statT = 0; int stLoops = 0, stFrames = 0, stDirty = 0, stBarDirty = 0, stRenders = 0;
+    double lastUiChange = -100;
     bool dupHasImage = false;      // a real image was received since the duplication was created
     double lastFrameTime = 0, lastPoke = 0;
     HWND pokeWnd = nullptr; bool pokeShown = false;
@@ -538,7 +553,10 @@ struct App {
 
     void ResetGpu() {
         HideBars();
-        for (auto& b : bars) { b.rtv.Reset(); b.sc.Reset(); b.w = b.h = 0; }
+        for (auto& b : bars) {
+            b.rtv.Reset(); b.sc.Reset(); b.w = b.h = 0;
+            b.ui.Reset(); b.uiSrv.Reset(); b.uiW = b.uiH = 0; b.uiValid = false;
+        }
         if (ctx) { ctx->ClearState(); ctx->Flush(); }
         dup.Reset();
         contentTex.Reset(); contentSrvAll.Reset(); contentSrvL.Reset();
@@ -612,35 +630,59 @@ struct App {
         ctx->RSSetState(nullptr);
     }
     void Draw(ID3D11PixelShader* ps, ID3D11RenderTargetView* rtv, UINT w, UINT h,
-              ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, const float* c) {
-        ID3D11ShaderResourceView* nul[2] = {nullptr, nullptr};
-        ctx->PSSetShaderResources(0, 2, nul);
+              ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, const float* c,
+              ID3D11ShaderResourceView* u = nullptr) {
+        ID3D11ShaderResourceView* nul[3] = {nullptr, nullptr, nullptr};
+        ctx->PSSetShaderResources(0, 3, nul);
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1};
         ctx->RSSetViewports(1, &vp);
         SetCB(c);
-        ID3D11ShaderResourceView* s[2] = {a, b};
-        ctx->PSSetShaderResources(0, 2, s);
+        ID3D11ShaderResourceView* s[3] = {a, b, u};
+        ctx->PSSetShaderResources(0, 3, s);
         ctx->PSSetShader(ps, nullptr, 0);
         ctx->Draw(3, 0);
     }
 
-    // Do the dirty rects of this frame touch the game area?
-    bool ContentDirty(const DXGI_OUTDUPL_FRAME_INFO& fi) {
-        if (fi.LastPresentTime.QuadPart == 0) return false;  // cursor-only update
-        if (fi.TotalMetadataBufferSize == 0) return true;
+    // Which parts of the screen did this frame change: the game area, and/or the bar areas?
+    // Presenting our own bars dirties exactly their rectangles; those are ignored for dBars,
+    // otherwise every frame we draw would look like an app change under the bars (feedback loop).
+    void FrameDirty(const DXGI_OUTDUPL_FRAME_INFO& fi, bool& dContent, bool& dBars) {
+        dContent = dBars = false;
+        if (fi.LastPresentTime.QuadPart == 0) return;  // cursor-only update
+        if (fi.TotalMetadataBufferSize == 0) { dContent = dBars = true; return; }
         if (meta.size() < fi.TotalMetadataBufferSize) meta.resize(fi.TotalMetadataBufferSize);
+        auto test = [&](const RECT& r) {
+            RECT tmp;
+            if (IntersectRect(&tmp, &r, &content)) dContent = true;
+            for (auto& own : bars)
+                if (own.visible && EqualRect(&r, &own.rc)) return;  // our own present
+            for (auto& b : bars)
+                if (b.visible && IntersectRect(&tmp, &r, &b.rc)) dBars = true;
+        };
         UINT req = 0;
-        RECT tmp;
-        if (FAILED(dup->GetFrameMoveRects((UINT)meta.size(), (DXGI_OUTDUPL_MOVE_RECT*)meta.data(), &req))) return true;
+        if (FAILED(dup->GetFrameMoveRects((UINT)meta.size(), (DXGI_OUTDUPL_MOVE_RECT*)meta.data(), &req))) {
+            dContent = dBars = true; return;
+        }
         auto mv = (DXGI_OUTDUPL_MOVE_RECT*)meta.data();
-        for (UINT i = 0; i < req / sizeof(DXGI_OUTDUPL_MOVE_RECT); i++)
-            if (IntersectRect(&tmp, &mv[i].DestinationRect, &content)) return true;
-        if (FAILED(dup->GetFrameDirtyRects((UINT)meta.size(), (RECT*)meta.data(), &req))) return true;
+        for (UINT i = 0; i < req / sizeof(DXGI_OUTDUPL_MOVE_RECT); i++) test(mv[i].DestinationRect);
+        if (FAILED(dup->GetFrameDirtyRects((UINT)meta.size(), (RECT*)meta.data(), &req))) {
+            dContent = dBars = true; return;
+        }
         auto dr = (RECT*)meta.data();
-        for (UINT i = 0; i < req / sizeof(RECT); i++)
-            if (IntersectRect(&tmp, &dr[i], &content)) return true;
-        return false;
+        for (UINT i = 0; i < req / sizeof(RECT); i++) test(dr[i]);
+    }
+
+    // Grab what the app draws under each bar, to overlay it on the glow.
+    void CopyBarsUI(ID3D11Texture2D* desk) {
+        D3D11_TEXTURE2D_DESC dd; desk->GetDesc(&dd);
+        for (auto& b : bars) {
+            if (!b.visible || !b.ui) continue;
+            if ((UINT)b.rc.right > dd.Width || (UINT)b.rc.bottom > dd.Height) continue;
+            D3D11_BOX box{(UINT)b.rc.left, (UINT)b.rc.top, 0, (UINT)b.rc.right, (UINT)b.rc.bottom, 1};
+            ctx->CopySubresourceRegion(b.ui.Get(), 0, 0, 0, 0, desk, 0, &box);
+            b.uiValid = true;
+        }
     }
 
     void CopyContent(ID3D11Texture2D* desk) {
@@ -662,6 +704,7 @@ struct App {
         Draw(psBlur.Get(), nearNew.rtv.Get(), nearW, nearH, tmpA.srv.Get(), nullptr, c2);
     }
 
+
     bool RenderBars(double dt, double tau) {
         SetCommonState();
         float a = (resetTemporal || tau <= 0.0005) ? 1.f : (float)(1.0 - std::exp(-dt / tau));
@@ -680,10 +723,13 @@ struct App {
         for (auto& b : bars) {
             if (!b.visible || !b.rtv) continue;
             float c[16] = {(float)b.rc.left, (float)b.rc.top, (float)content.left, (float)content.right,
-                           (float)content.top, (float)content.bottom, (float)monW, (float)monH,
+                           (float)content.top, (float)content.bottom, (float)monW,
+                           std::min(0.5f, S.blackThreshold / 255.f),
                            S.depth / 100.f, S.fade / 100.f, S.intensity / 100.f, S.saturation / 100.f,
                            (float)nearW, (float)nearH, (float)farW, (float)farH};
-            Draw(psBar.Get(), b.rtv.Get(), b.w, b.h, cur.srv.Get(), farRT.srv.Get(), c);
+            // Unbound texture reads as black in the shader: no overlay
+            ID3D11ShaderResourceView* ui = (b.uiValid && b.uiW == b.w && b.uiH == b.h) ? b.uiSrv.Get() : nullptr;
+            Draw(psBar.Get(), b.rtv.Get(), b.w, b.h, cur.srv.Get(), farRT.srv.Get(), c, ui);
         }
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
         for (auto& b : bars) {
@@ -727,12 +773,24 @@ struct App {
                 b.sc->GetBuffer(0, IID_PPV_ARGS(&bb));
                 if (bb) dev->CreateRenderTargetView(bb.Get(), nullptr, &b.rtv);
             }
+            if (excludeOk && (!b.ui || b.uiW != w || b.uiH != h)) {
+                b.ui.Reset(); b.uiSrv.Reset(); b.uiValid = false; b.uiW = b.uiH = 0;
+                D3D11_TEXTURE2D_DESC td{};
+                td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+                td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+                td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &b.ui)) &&
+                    SUCCEEDED(dev->CreateShaderResourceView(b.ui.Get(), nullptr, &b.uiSrv))) { b.uiW = w; b.uiH = h; }
+                else { b.ui.Reset(); b.uiSrv.Reset(); }
+            }
+            if (b.rc.left != want[i].left || b.rc.right != want[i].right) b.uiValid = false;
             b.w = w; b.h = h; b.rc = want[i];
             SetWindowPos(b.hwnd, HWND_TOPMOST, monRect.left + want[i].left, monRect.top + want[i].top, w, h,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
             b.visible = true;
         }
         barsShown = bars[0].visible || bars[1].visible;
+        forceCopy = true;  // fetch what's under the bars at their new place
         Log("Layout: content [%d..%d] of %d", content.left, content.right, monW);
     }
 
@@ -973,10 +1031,24 @@ struct App {
                 lastFrameTime = now;
                 if (fi.LastPresentTime.QuadPart != 0) dupHasImage = true;  // the first frame is often blank
                 if (desk && dupHasImage) {
-                    if (want && contentTex && (forceCopy || ContentDirty(fi))) {
-                        stDirty++;
-                        CopyContent(desk.Get());
-                        pendingProcess = true; forceCopy = false;
+                    if (want && contentTex) {
+                        bool dContent, dBars;
+                        FrameDirty(fi, dContent, dBars);
+                        if (forceCopy || dContent) {
+                            stDirty++;
+                            CopyContent(desk.Get());
+                            pendingProcess = true;
+                        }
+                        // The app's own drawing under the bars (player controls...). Also refresh it when the
+                        // game area changes (YouTube's progress bar crosses the video) and for a short while
+                        // after a real change, so the end of fade animations isn't missed.
+                        if (dBars) lastUiChange = now;
+                        if (excludeOk && barsShown && (forceCopy || dBars || dContent || now - lastUiChange < 0.5)) {
+                            stBarDirty++;
+                            CopyBarsUI(desk.Get());
+                            redraw = true;
+                        }
+                        forceCopy = false;
                     }
                     if (detectWanted && !stagingPending && now - lastDetectQ >= 0.2) { QueueDetect(desk.Get()); lastDetectQ = now; }
                 }
@@ -1005,10 +1077,10 @@ struct App {
             }
             if (barsShown && now - lastTop > 1.0) { lastTop = now; ReassertTopmost(); }
             if (S.debugLog && now - statT >= 2.0) {
-                Log("stats/2s: loops=%d frames=%d dirty=%d renders=%d | want=%d pend=%d redraw=%d haveNear=%d force=%d shown=%d",
-                    stLoops, stFrames, stDirty, stRenders, (int)want, (int)pendingProcess, (int)redraw, (int)haveNear,
-                    (int)forceCopy, (int)barsShown);
-                statT = now; stLoops = stFrames = stDirty = stRenders = 0;
+                Log("stats/2s: loops=%d frames=%d dirty=%d barDirty=%d renders=%d | want=%d pend=%d redraw=%d haveNear=%d force=%d shown=%d",
+                    stLoops, stFrames, stDirty, stBarDirty, stRenders, (int)want, (int)pendingProcess, (int)redraw,
+                    (int)haveNear, (int)forceCopy, (int)barsShown);
+                statT = now; stLoops = stFrames = stDirty = stBarDirty = stRenders = 0;
             }
         }
     }

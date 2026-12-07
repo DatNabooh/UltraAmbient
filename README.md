@@ -37,7 +37,7 @@ Grab `UltraAmbient.exe` from the [Releases](../../releases) page. Each release i
 ### Handled automatically
 - **Fullscreen game drawing its own black bars** (the game fills the screen but renders a 16:9 picture in the middle): the aspect ratio is **auto-detected** (16:9, 16:10, 4:3, 3:2, 5:4, 21:9…) at any screen resolution. Detection needs sharp edges at the exact position of a standard ratio, so dark scenes never make the bars eat into the picture.
 - **Borderless game window narrower than the screen** (e.g. 2560×1440 on a 5120×1440 display), centered or not: the bars follow the window's exact position.
-- **Fullscreen video** in a browser (YouTube F11, etc.) works too.
+- **Fullscreen video** in a browser (YouTube F11, etc.) works too. The **player controls** that stretch into the bars (progress bar, time, title, buttons) stay **visible on top of the glow**, and so does any game HUD drawn there.
 - **Multiple monitors**: the widest display is picked by default. The glow stays on while you click on another monitor, as long as the game is still visible.
 
 ## Settings (right-click menu)
@@ -71,7 +71,7 @@ The whole program is one C++ file ([src/main.cpp](src/main.cpp), ~1300 lines) so
 ## Limitations
 - **Exclusive fullscreen** can't be covered, because Windows doesn't allow drawing on top of it. Pick *borderless / windowed fullscreen* in the game's options.
 - **Windows with a title bar** aren't picked up automatically (so normal app windows don't trigger it). Use borderless mode, or *Always on* plus a forced aspect ratio.
-- The bars are deliberately **excluded from screenshots and streams** (OBS, Discord…). This is also what lets auto-detection see the real black bars underneath. Set `ExcludeFromCapture=0` to include them, but auto-detection then freezes once the bars are shown.
+- The bars are deliberately **excluded from screenshots and streams** (OBS, Discord…). This is also what lets auto-detection see the real black bars underneath. Set `ExcludeFromCapture=0` to include them, but auto-detection then freezes once the bars are shown, and player controls in the bars are no longer shown on top of the glow.
 - In **HDR**, the captured image is converted to SDR, so the glow keeps the right colors but is a bit less bright than the game.
 
 ## Building
@@ -90,6 +90,7 @@ This produces `UltraAmbient.exe` with a static CRT, so there are no DLLs to ship
 4. **Temporal smoothing**: an exponential moving average that doesn't depend on frame rate.
 5. **Render**: two click-through overlay windows that never take focus. They mirror the edge of the picture outwards, with blur that grows with distance from the game, bicubic upsampling and dithering against banding.
 6. **Bar detection**: 6 pixel rows are read back every 200 ms (~120 KB). This works because `WDA_EXCLUDEFROMCAPTURE` hides the bars from the capture itself.
+7. **Controls on top**: for the same reason, the program can see what the app draws under the bars (normally black). Those pixels are composited over the glow as their own coverage over black (`ui + glow × (1 − coverage)`), so player controls stay visible. Updates caused by the bars' own redraws are recognized and ignored, so this costs nothing when nothing changes.
 
 ## License
 [MIT](LICENSE)

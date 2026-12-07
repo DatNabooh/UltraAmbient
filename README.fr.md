@@ -37,7 +37,7 @@ Récupère `UltraAmbient.exe` dans les [Releases](../../releases). Chaque versio
 ### Cas gérés automatiquement
 - **Jeu plein écran qui dessine ses propres bandes noires** (le jeu remplit l'écran mais affiche une image 16:9 au centre) : le format est **détecté automatiquement** (16:9, 16:10, 4:3, 3:2, 5:4, 21:9…), quelle que soit la résolution. La détection exige des bords nets à la position exacte d'un format standard, donc une scène sombre ne fait jamais « manger » l'image par les bandes.
 - **Fenêtre de jeu sans bordure plus étroite que l'écran** (ex. 2560×1440 sur un 5120×1440), centrée ou non : les bandes suivent la position exacte de la fenêtre.
-- **Vidéo plein écran** dans le navigateur (YouTube F11, etc.) : fonctionne aussi.
+- **Vidéo plein écran** dans le navigateur (YouTube F11, etc.) : fonctionne aussi. Les **contrôles du lecteur** qui s'étendent dans les bandes (barre de progression, temps, titre, boutons) restent **visibles par-dessus la lumière**, tout comme l'interface d'un jeu dessinée à cet endroit.
 - **Plusieurs écrans** : l'écran le plus large est choisi par défaut. L'éclairage reste actif quand tu cliques sur un autre écran, tant que le jeu est visible.
 
 ## Réglages (clic droit)
@@ -71,7 +71,7 @@ Tout le programme tient dans un seul fichier C++ ([src/main.cpp](src/main.cpp), 
 ## Limites
 - **Plein écran exclusif** : impossible à couvrir, car Windows interdit d'afficher quoi que ce soit par-dessus. Choisis *fenêtré sans bordure / borderless* dans les options du jeu.
 - **Fenêtres avec barre de titre** : pas détectées automatiquement, pour que les fenêtres normales ne déclenchent rien. Utilise le mode sans bordure, ou *Toujours actif* avec un format forcé.
-- Les bandes sont volontairement **exclues des captures d'écran et des streams** (OBS, Discord…). C'est aussi ce qui permet à la détection automatique de voir les vraies bandes noires en dessous. Mets `ExcludeFromCapture=0` pour les inclure, mais la détection se fige alors une fois les bandes affichées.
+- Les bandes sont volontairement **exclues des captures d'écran et des streams** (OBS, Discord…). C'est aussi ce qui permet à la détection automatique de voir les vraies bandes noires en dessous. Mets `ExcludeFromCapture=0` pour les inclure, mais la détection se fige alors une fois les bandes affichées, et les contrôles du lecteur ne s'affichent plus par-dessus la lumière.
 - En **HDR**, l'image capturée est convertie en SDR : les couleurs du reflet restent justes mais un peu moins lumineuses que le jeu.
 
 ## Compilation
@@ -90,6 +90,7 @@ Produit `UltraAmbient.exe` avec le CRT en statique, donc aucune DLL à fournir. 
 4. **Lissage temporel** : moyenne exponentielle indépendante du framerate.
 5. **Rendu** : deux fenêtres overlay transparentes aux clics et jamais activées. Elles prolongent en miroir le bord de l'image, avec un flou qui augmente en s'éloignant du jeu, un suréchantillonnage bicubique et un tramage anti-banding.
 6. **Détection des bandes** : 6 lignes de pixels relues toutes les 200 ms (~120 Ko). Possible grâce à `WDA_EXCLUDEFROMCAPTURE`, qui cache les bandes à la capture elle-même.
+7. **Contrôles par-dessus** : pour la même raison, le programme voit ce que l'application dessine sous les bandes (normalement du noir). Ces pixels sont superposés à la lumière comme leur propre couverture sur fond noir (`ui + lumière × (1 − couverture)`), ce qui garde les contrôles du lecteur visibles. Les mises à jour dues au rendu des bandes elles-mêmes sont reconnues et ignorées : aucun coût quand rien ne change.
 
 ## Licence
 [MIT](LICENSE)
