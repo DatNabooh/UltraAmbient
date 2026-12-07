@@ -737,6 +737,7 @@ struct App {
     }
 
     void HideBars() {
+        if (barsShown) Log("Bars hidden");
         for (auto& b : bars)
             if (b.visible) { ShowWindow(b.hwnd, SW_HIDE); b.visible = false; }
         barsShown = false;
@@ -758,12 +759,15 @@ struct App {
         RECT r;
         if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r))) GetWindowRect(h, &r);
         const RECT& m = monRect;
+        LONG st = GetWindowLongW(h, GWL_STYLE);
+        bool captioned = (st & WS_CAPTION) == WS_CAPTION;
         if (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom) {
+            // With an auto-hide taskbar, a plain maximized window covers the whole monitor too.
+            // Real fullscreen (borderless games, browser video) always drops the title bar.
+            if (captioned && IsZoomed(h)) return FG_NONE;
             out = {0, 0, monW, monH};
             return FG_FULL;
         }
-        LONG st = GetWindowLongW(h, GWL_STYLE);
-        bool captioned = (st & WS_CAPTION) == WS_CAPTION;
         if (!captioned && r.top <= m.top + 1 && r.bottom >= m.bottom - 1) {
             RECT c{std::max(r.left, m.left) - m.left, 0, std::min(r.right, m.right) - m.left, monH};
             int w = c.right - c.left;
@@ -799,6 +803,7 @@ struct App {
             k = FG_FULL; r = {0, 0, monW, monH};
             if (detHwnd != nullptr) { detHwnd = nullptr; detW = monW; pendCount = 0; lastSampleValid = false; }
         }
+        if (k != fgKind) Log("Foreground: %s", k == FG_FULL ? "fullscreen" : k == FG_PARTIAL ? "borderless window" : "none");
         fgKind = k; fgRect = r;
     }
 
